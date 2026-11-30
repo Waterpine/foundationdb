@@ -21,6 +21,7 @@
 #define PRIVATE_EXCEPT_FOR_TLSCONFIG_CPP
 #include "flow/TLSConfig.h"
 #undef PRIVATE_EXCEPT_FOR_TLSCONFIG_CPP
+#include "flow/UnitTest.h"
 
 // To force typeinfo to only be emitted once.
 TLSPolicy::~TLSPolicy() {}
@@ -516,15 +517,17 @@ void TLSPolicy::set_verify_peers(std::vector<std::string> verify_peers) {
 	for (int i = 0; i < verify_peers.size(); i++) {
 		try {
 			std::string& verifyString = verify_peers[i];
-			int start = 0;
-			while (start < verifyString.size()) {
-				int split = verifyString.find('|', start);
-				if (split == std::string::npos) {
-					break;
+			size_t start = 0;
+			for (size_t cursor = 0; cursor < verifyString.size(); ++cursor) {
+				if (verifyString[cursor] == '\\') {
+					if (cursor + 1 < verifyString.size()) {
+						++cursor;
+					}
+					continue;
 				}
-				if (split == start || verifyString[split - 1] != '\\') {
-					rules.emplace_back(verifyString.substr(start, split - start));
-					start = split + 1;
+				if (verifyString[cursor] == '|') {
+					rules.emplace_back(verifyString.substr(start, cursor - start));
+					start = cursor + 1;
 				}
 			}
 			rules.emplace_back(verifyString.substr(start));
@@ -535,6 +538,41 @@ void TLSPolicy::set_verify_peers(std::vector<std::string> verify_peers) {
 			throw tls_error();
 		}
 	}
+}
+
+TEST_CASE("/flow/TLSConfig/VerifyPeersEscapedSeparators") {
+	struct TestCase {
+		std::vector<std::string> verifyPeers;
+		std::vector<std::string> commonNames;
+	};
+	const std::vector<TestCase> cases = {
+		{ { "CN=alpha" }, { "alpha" } },
+		{ { "CN=alpha|CN=beta" }, { "alpha", "beta" } },
+		{ { R"(CN=alpha\|beta)" }, { "alpha|beta" } },
+		{ { R"(CN=alpha\|beta|CN=gamma)" }, { "alpha|beta", "gamma" } },
+		{ { R"(CN=alpha\\|CN=beta)" }, { R"(alpha\)", "beta" } },
+		{ { R"(CN=alpha\\\|beta)" }, { R"(alpha\|beta)" } },
+		{ { R"(CN=alpha\7Cbeta)" }, { "alpha|beta" } },
+		{ { R"(CN=alpha\,beta)" }, { "alpha,beta" } },
+		{ { R"(CN=alpha\|beta)", "CN=gamma" }, { "alpha|beta", "gamma" } },
+	};
+	for (const auto& test : cases) {
+		LoadedTLSConfig config;
+		config.tlsVerifyPeers = test.verifyPeers;
+		TLSPolicy policy(config, [] {});
+		ASSERT_EQ(policy.rules.size(), test.commonNames.size());
+		for (size_t i = 0; i < policy.rules.size(); ++i) {
+			const auto& rule = policy.rules[i];
+			ASSERT_EQ(rule.subject_criteria.size(), 1);
+			const auto& [nid, criteria] = *rule.subject_criteria.begin();
+			ASSERT_EQ(nid, NID_commonName);
+			ASSERT(criteria == Criteria(test.commonNames[i]));
+			ASSERT(rule.issuer_criteria.empty());
+			ASSERT(rule.root_criteria.empty());
+			ASSERT(rule.verify_cert && rule.verify_time);
+		}
+	}
+	co_return;
 }
 
 TLSPolicy::Rule::Rule(std::string input) {
