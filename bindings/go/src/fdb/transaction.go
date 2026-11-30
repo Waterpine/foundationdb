@@ -26,6 +26,8 @@ package fdb
 // #include <foundationdb/fdb_c.h>
 import "C"
 
+import "runtime"
+
 // A ReadTransaction can asynchronously read from a FoundationDB
 // database. Transaction and Snapshot both satisfy the ReadTransaction
 // interface.
@@ -410,6 +412,9 @@ func (t Transaction) GetReadVersion() FutureInt64 {
 // with key. Set returns immediately, having modified the snapshot of the
 // database represented by the transaction.
 func (t Transaction) Set(key KeyConvertible, value []byte) {
+	// The native pointer does not keep its finalizable Go owner alive during the C call.
+	defer runtime.KeepAlive(t.transaction)
+
 	kb := key.FDBKey()
 	C.fdb_transaction_set(t.ptr, byteSliceToPtr(kb), C.int(len(kb)), byteSliceToPtr(value), C.int(len(value)))
 }
